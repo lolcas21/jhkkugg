@@ -1,1 +1,528 @@
 
+from __future__ import annotations
+
+import os
+import random
+import time
+from dataclasses import dataclass, field
+from typing import Optional
+
+try:
+    import psycopg
+except ImportError:
+    psycopg = None
+
+
+# --------------------------- ПЕРСОНАЖИ И ПРЕДМЕТЫ ---------------------------
+
+@dataclass
+class Character:
+    name: str
+    description: str
+    hp: int
+    mana: int
+    luck: int
+    inventory: list[str] = field(default_factory=list)
+
+
+CHARACTERS = [
+    Character("Вредная деваха", "Острая на язык и не боится спорить.", 30, 12, 3,
+              ["Аптечка", "Энергетик"]),
+    Character("Мальчик из леса", "Знает лесные тропы и умеет выживать.", 34, 10, 4,
+              ["Ягоды", "Малое зелье маны"]),
+    Character("Берволф", "Сильный и опасный боец.", 42, 6, 2,
+              ["Аптечка", "Крепкий эликсир"]),
+    Character("Три качка", "Команда из трёх силачей. Вместе они — сила.", 45, 5, 1,
+              ["Протеиновый батончик", "Аптечка"]),
+    Character("Бабушка", "Выглядит безобидно, но у неё есть свои секреты.", 28, 18, 5,
+              ["Пирожок", "Малое зелье маны"]),
+    Character("Петух", "Громкий, дерзкий и неожиданно удачливый.", 25, 8, 6,
+              ["Зерно удачи", "Аптечка"]),
+]
+
+ITEMS = {
+    "Аптечка": ("hp", 12, "Восстанавливает 12 HP."),
+    "Ягоды": ("hp", 6, "Восстанавливают 6 HP."),
+    "Пирожок": ("hp", 8, "Восстанавливает 8 HP."),
+    "Энергетик": ("mana", 6, "Восстанавливает 6 Mana."),
+    "Малое зелье маны": ("mana", 8, "Восстанавливает 8 Mana."),
+    "Крепкий эликсир": ("hp", 10, "Восстанавливает 10 HP."),
+    "Протеиновый батончик": ("hp", 7, "Восстанавливает 7 HP."),
+    "Зерно удачи": ("luck", 2, "Даёт +2 Luck до конца игры."),
+}
+
+
+# ------------------------------- БАЗА ДАННЫХ -------------------------------
+
+class Database:
+    def __init__(self) -> None:
+        self.connection = None
+        if psycopg is None:
+            print("\n[БД] Библиотека psycopg не установлена. Сохранение отключено.")
+            return
+
+        try:
+            self.connection = psycopg.connect(
+                host=os.getenv("DB_HOST", "localhost"),
+                port=os.getenv("DB_PORT", "5432"),
+                dbname=os.getenv("DB_NAME", "dnd_game"),
+                user=os.getenv("DB_USER", "postgres"),
+                password=os.getenv("DB_PASSWORD", "postgres"),
+                connect_timeout=3,
+            )
+            self.create_tables()
+            print("[БД] Подключение к PostgreSQL выполнено.")
+        except Exception as error:
+            print(f"\n[БД] Не удалось подключиться: {error}")
+            print("[БД] Игра продолжится без сохранения в PostgreSQL.")
+            self.connection = None
+
+    def create_tables(self) -> None:
+        with self.connection.cursor() as cursor:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS game_results (
+                    id SERIAL PRIMARY KEY,
+                    character_name VARCHAR(100) NOT NULL,
+                    hp INTEGER NOT NULL,
+                    mana INTEGER NOT NULL,
+                    luck INTEGER NOT NULL,
+                    steps_completed INTEGER NOT NULL,
+                    ending VARCHAR(150) NOT NULL,
+                    achievements TEXT[] NOT NULL DEFAULT '{}',
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+        self.connection.commit()
+
+    def save_result(self, player: "Player", ending: str) -> None:
+        if self.connection is None:
+            return
+        try:
+            with self.connection.cursor() as cursor:
+                cursor.execute("""
+                    INSERT INTO game_results
+                    (character_name, hp, mana, luck, steps_completed, ending, achievements)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                """, (
+                    player.character.name, player.hp, player.mana, player.luck,
+                    player.steps_completed, ending, player.achievements
+                ))
+            self.connection.commit()
+            print("[БД] Результат сохранён.")
+        except Exception as error:
+            self.connection.rollback()
+            print(f"[БД] Ошибка сохранения: {error}")
+
+    def close(self) -> None:
+        if self.connection is not None:
+            self.connection.close()
+
+
+# -------------------------------- ИГРОК -------------------------------------
+
+@dataclass
+class Player:
+    character: Character
+    hp: int
+    mana: int
+    luck: int
+    inventory: list[str]
+    steps_completed: int = 0
+    achievements: list[str] = field(default_factory=list)
+    used_item: bool = False
+    critical_success: bool = False
+
+    @classmethod
+    def create(cls, character: Character) -> "Player":
+        return cls(
+            character=character,
+            hp=character.hp,
+            mana=character.mana,
+            luck=character.luck,
+            inventory=character.inventory.copy(),
+        )
+
+
+# --------------------------------- СЮЖЕТ ------------------------------------
+
+STORY = [
+    {
+        "title": "Странный сундук",
+        "text": "На лесной поляне стоит сундук. Изнутри доносится тихий стук.",
+        "choices": [
+            ("Открыть сундук", "open", "Ты решаешь проверить, что внутри."),
+            ("Осмотреть сундук", "inspect", "Ты внимательно изучаешь находку."),
+            ("Пройти мимо", "leave", "Ты не доверяешь подозрительным сундукам."),
+        ],
+    },
+    {
+        "title": "Незнакомец",
+        "text": "Из-за дерева выходит незнакомец и просит помочь ему найти дорогу.",
+        "choices": [
+            ("Помочь ему", "help", "Ты пытаешься помочь незнакомцу."),
+            ("Потребовать награду", "demand", "Ты не собираешься работать бесплатно."),
+            ("Уйти", "leave", "Ты продолжаешь путь один."),
+        ],
+    },
+    {
+        "title": "Сломанный мост",
+        "text": "Перед тобой глубокий овраг. Старый мост частично разрушен.",
+        "choices": [
+            ("Перебраться по мосту", "bridge", "Ты осторожно ступаешь на мост."),
+            ("Найти обход", "search", "Ты ищешь другой путь."),
+            ("Перепрыгнуть", "jump", "Ты решаешь рискнуть."),
+        ],
+    },
+    {
+        "title": "Тёмная пещера",
+        "text": "Из пещеры слышен странный шёпот. Внутри что-то движется.",
+        "choices": [
+            ("Войти с оружием", "fight", "Ты готовишься к опасности."),
+            ("Позвать кого-нибудь", "call", "Ты громко зовёшь обитателя пещеры."),
+            ("Бросить внутрь предмет", "throw", "Ты проверяешь реакцию существа."),
+        ],
+    },
+    {
+        "title": "Торговец",
+        "text": "У дороги сидит торговец. Он предлагает обменять товар на услугу.",
+        "choices": [
+            ("Согласиться", "trade", "Ты принимаешь предложение."),
+            ("Попробовать обмануть", "trick", "Ты пытаешься провести торговца."),
+            ("Отказаться", "leave", "Ты проходишь мимо."),
+        ],
+    },
+    {
+        "title": "Шум в кустах",
+        "text": "В кустах раздаётся громкий треск. Кажется, кто-то следит за тобой.",
+        "choices": [
+            ("Проверить кусты", "search", "Ты приближаешься к кустам."),
+            ("Спрятаться", "hide", "Ты пытаешься остаться незамеченным."),
+            ("Напугать неизвестного", "scare", "Ты издаёшь угрожающий звук."),
+        ],
+    },
+    {
+        "title": "Магический алтарь",
+        "text": "На камне светятся древние символы. От алтаря исходит энергия.",
+        "choices": [
+            ("Коснуться алтаря", "magic", "Ты касаешься светящихся символов."),
+            ("Изучить символы", "inspect", "Ты пытаешься понять надписи."),
+            ("Разбить алтарь", "break", "Ты решаешь уничтожить источник энергии."),
+        ],
+    },
+    {
+        "title": "Засада",
+        "text": "Дорогу преграждают разбойники. Они требуют отдать все вещи.",
+        "choices": [
+            ("Вступить в бой", "fight", "Ты готовишься защищаться."),
+            ("Договориться", "talk", "Ты пытаешься решить всё словами."),
+            ("Сбежать", "run", "Ты ищешь возможность скрыться."),
+        ],
+    },
+    {
+        "title": "Последнее испытание",
+        "text": "Перед тобой огромные ворота. За ними находится источник всех странностей.",
+        "choices": [
+            ("Открыть ворота силой", "fight", "Ты пытаешься открыть ворота."),
+            ("Разгадать загадку", "magic", "Ты изучаешь загадочные знаки."),
+            ("Использовать удачу", "luck", "Ты полагаешься на свою удачу."),
+        ],
+    },
+    {
+        "title": "Финал",
+        "text": "Ты добрался до центра загадочного места. Осталось сделать последний выбор.",
+        "choices": [
+            ("Забрать сокровище", "treasure", "Ты протягиваешь руку к сокровищу."),
+            ("Спасти незнакомца", "save", "Ты решаешь помочь тому, кто попал в беду."),
+            ("Уничтожить источник", "destroy", "Ты решаешь положить конец происходящему."),
+        ],
+    },
+]
+
+
+# ------------------------------ МЕХАНИКА ИГРЫ -------------------------------
+
+def pause() -> None:
+    input("\nНажми Enter, чтобы продолжить...")
+
+
+def choose_character() -> Character:
+    print("\n========== ВЫБОР ПЕРСОНАЖА ==========")
+    for index, character in enumerate(CHARACTERS, start=1):
+        print(f"{index}. {character.name} — {character.description}")
+        print(f"   HP: {character.hp} | Mana: {character.mana} | Luck: {character.luck}")
+
+    while True:
+        choice = input("\nВыбери персонажа (1-6): ").strip()
+        if choice.isdigit() and 1 <= int(choice) <= len(CHARACTERS):
+            return CHARACTERS[int(choice) - 1]
+        print("Нужно ввести число от 1 до 6.")
+
+
+def distribute_points(player: Player) -> None:
+    print("\n========== РАСПРЕДЕЛЕНИЕ ОЧКОВ ==========")
+    print("У тебя есть 10 очков. Можно добавить их к HP, Mana и Luck.")
+    print("1 очко = +2 HP, +2 Mana или +1 Luck.")
+
+    points = 10
+    while points > 0:
+        print(f"\nОсталось очков: {points}")
+        print(f"1. HP: {player.hp}")
+        print(f"2. Mana: {player.mana}")
+        print(f"3. Luck: {player.luck}")
+        choice = input("Куда добавить очко? (1-3): ").strip()
+
+        if choice == "1":
+            player.hp += 2
+            points -= 1
+        elif choice == "2":
+            player.mana += 2
+            points -= 1
+        elif choice == "3":
+            player.luck += 1
+            points -= 1
+        else:
+            print("Выбери 1, 2 или 3.")
+
+    print("\nХарактеристики распределены!")
+    show_stats(player)
+
+
+def show_stats(player: Player) -> None:
+    print("\n---------- ПЕРСОНАЖ ----------")
+    print(f"{player.character.name}")
+    print(f"HP: {player.hp} | Mana: {player.mana} | Luck: {player.luck}")
+    print(f"Инвентарь: {', '.join(player.inventory) if player.inventory else 'пусто'}")
+
+
+def show_inventory(player: Player) -> None:
+    print("\n========== ИНВЕНТАРЬ ==========")
+    if not player.inventory:
+        print("Инвентарь пуст.")
+        return
+    for index, item in enumerate(player.inventory, start=1):
+        print(f"{index}. {item} — {ITEMS[item][2]}")
+
+
+def use_item(player: Player) -> bool:
+    if not player.inventory:
+        print("У тебя нет предметов.")
+        return False
+
+    show_inventory(player)
+    choice = input("Номер предмета для использования (0 — назад): ").strip()
+    if choice == "0":
+        return False
+    if not choice.isdigit() or not 1 <= int(choice) <= len(player.inventory):
+        print("Неверный номер.")
+        return False
+
+    item = player.inventory.pop(int(choice) - 1)
+    stat, amount, description = ITEMS[item]
+
+    if stat == "hp":
+        player.hp += amount
+    elif stat == "mana":
+        player.mana += amount
+    elif stat == "luck":
+        player.luck += amount
+
+    player.used_item = True
+    print(f"Использован предмет: {item}. {description}")
+    return True
+
+
+def casino_roll(player: Player, modifier: int = 0) -> tuple[int, str]:
+    """Бросок D21 с простой слот-анимацией и автоматическим модификатором удачи."""
+    raw = random.randint(1, 21)
+    automatic_modifier = max(0, player.luck // 3)
+    final_roll = max(1, min(21, raw + automatic_modifier + modifier))
+
+    print("\n🎰 КАЗИНО-КУБИК D21")
+    symbols = ["🍒", "7️⃣", "💎", "⭐", "🍀"]
+    for _ in range(5):
+        print(" | ".join(random.choice(symbols) for _ in range(3)))
+        time.sleep(0.12)
+    print(f"\nВыпало: {raw}")
+    if automatic_modifier:
+        print(f"Модификатор удачи: +{automatic_modifier}")
+    if modifier:
+        print(f"Модификатор действия: {modifier}")
+    print(f"Итоговый результат: {final_roll}")
+
+    if final_roll <= 2:
+        result = "Критический провал"
+    elif final_roll <= 5:
+        result = "Провал"
+    elif final_roll <= 16:
+        result = "Успех"
+    elif final_roll <= 19:
+        result = "Хороший успех"
+    else:
+        result = "Критический успех"
+
+    print(f"Результат: {result}")
+    if result == "Критический успех":
+        player.critical_success = True
+    return final_roll, result
+
+
+def apply_result(player: Player, result: str, action: str) -> None:
+    if result == "Критический провал":
+        damage = random.randint(5, 9)
+        player.hp = max(0, player.hp - damage)
+        print(f"Что-то пошло ужасно не так! Потеряно {damage} HP.")
+    elif result == "Провал":
+        damage = random.randint(2, 4)
+        player.hp = max(0, player.hp - damage)
+        print(f"Действие не удалось. Потеряно {damage} HP.")
+    elif result == "Успех":
+        print("Действие удалось.")
+        if action in ("magic", "inspect") and player.mana > 0:
+            player.mana = max(0, player.mana - 1)
+            print("Потрачено 1 Mana.")
+    elif result == "Хороший успех":
+        print("Отличный результат! Ты получаешь небольшой бонус.")
+        if action in ("magic", "inspect"):
+            player.mana += 2
+        else:
+            player.hp += 3
+    else:
+        print("КРИТИЧЕСКИЙ УСПЕХ! Ты получаешь награду.")
+        player.hp += 5
+        player.luck += 1
+
+
+def resolve_ending(player: Player, final_action: str) -> str:
+    if player.hp <= 0:
+        return "Поражение: герой не пережил приключение"
+    if final_action == "treasure" and player.critical_success:
+        return "Легенда: сокровище найдено благодаря критическому успеху"
+    if final_action == "save":
+        return "Добрая концовка: незнакомец спасён"
+    if final_action == "destroy":
+        return "Героическая концовка: источник уничтожен"
+    if final_action == "treasure":
+        return "Сокровище: герой забрал найденные богатства"
+    return "Тайная концовка: дальнейшая судьба неизвестна"
+
+
+def grant_achievements(player: Player, ending: str) -> None:
+    if player.steps_completed == 10:
+        player.achievements.append("Путешественник — пройдены все 10 шагов")
+    if player.critical_success:
+        player.achievements.append("Джекпот — получен критический успех")
+    if player.used_item:
+        player.achievements.append("Запасливый — использован предмет")
+    if player.hp > 0:
+        player.achievements.append("Выживший — герой остался жив")
+    if "Добрая" in ending:
+        player.achievements.append("Доброе сердце — спасён незнакомец")
+
+
+def play_game(database: Database) -> None:
+    print("\n======================================")
+    print("       ТЕКСТОВАЯ D&D RPG")
+    print("======================================")
+
+    character = choose_character()
+    player = Player.create(character)
+    distribute_points(player)
+
+    final_action = ""
+    for step_number, event in enumerate(STORY, start=1):
+        if player.hp <= 0:
+            print("\nУ героя закончилось здоровье. Игра окончена.")
+            break
+
+        player.steps_completed = step_number
+        print(f"\n\n========== ШАГ {step_number}/10: {event['title']} ==========")
+        print(event["text"])
+        print(f"\nHP: {player.hp} | Mana: {player.mana} | Luck: {player.luck}")
+
+        for index, (label, _, _) in enumerate(event["choices"], start=1):
+            print(f"{index}. {label}")
+        print("I. Открыть инвентарь и использовать предмет")
+        print("S. Посмотреть характеристики")
+
+        while True:
+            choice = input("\nТвой выбор: ").strip().lower()
+            if choice == "i":
+                use_item(player)
+                continue
+            if choice == "s":
+                show_stats(player)
+                continue
+            if choice.isdigit() and 1 <= int(choice) <= len(event["choices"]):
+                label, action, description = event["choices"][int(choice) - 1]
+                print(f"\n{description}")
+                final_action = action
+                break
+            print("Неверный выбор. Попробуй ещё раз.")
+
+        # Для магических действий требуется Mana. Если её нет, проверка сложнее.
+        modifier = 0
+        if action == "magic":
+            if player.mana <= 0:
+                print("Недостаточно Mana! Проверка будет сложнее.")
+                modifier = -3
+            else:
+                player.mana -= 2
+                print("Потрачено 2 Mana.")
+                modifier = 1
+        elif action in ("fight", "bridge", "jump", "break"):
+            modifier = 1 if player.hp >= 30 else -1
+        elif action in ("talk", "help", "trick", "demand"):
+            modifier = 1 if player.luck >= 5 else 0
+
+        _, result = casino_roll(player, modifier)
+        apply_result(player, result, action)
+
+        if action == "treasure" and result == "Критический успех":
+            player.inventory.append("Зерно удачи")
+        elif result == "Хороший успех" and random.random() < 0.3:
+            found_item = random.choice(list(ITEMS.keys()))
+            player.inventory.append(found_item)
+            print(f"Найден предмет: {found_item}!")
+
+        if player.hp <= 0:
+            print("\nЗдоровье закончилось. Приключение прервано.")
+            break
+
+    ending = resolve_ending(player, final_action)
+    grant_achievements(player, ending)
+
+    print("\n\n============== КОНЕЦ ИГРЫ ==============")
+    print(ending)
+    show_stats(player)
+    print("\nДостижения:")
+    if player.achievements:
+        for achievement in player.achievements:
+            print(f"🏆 {achievement}")
+    else:
+        print("Пока нет достижений.")
+
+    database.save_result(player, ending)
+
+
+def main() -> None:
+    database = Database()
+    try:
+        while True:
+            print("\n1. Начать игру")
+            print("2. Выйти")
+            choice = input("Выбери действие: ").strip()
+            if choice == "1":
+                play_game(database)
+            elif choice == "2":
+                print("До встречи!")
+                break
+            else:
+                print("Выбери 1 или 2.")
+    except (KeyboardInterrupt, EOFError):
+        print("\nИгра завершена.")
+    finally:
+        database.close()
+
+
+if __name__ == "__main__":
+    main()
