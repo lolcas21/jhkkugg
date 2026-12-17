@@ -1,1 +1,20 @@
 https://lens.usercontent.google.com/image?vsrid=CKjC58DZu-6x5QEQARgBIhD9U2uWWlmQNRLdLsPYN8r-MoEBIgJlaCgAQnMKLmxmZS1kdW1teTo5ZDIzY2U2Ny01ZDc3LTQ1MjQtOWJlNC0xMjQ5ZDZlZWQ4ODQSQQo_L2Jucy9laC9ib3JnL2VoL2Jucy9sZW5zLWZyb250ZW5kLWFwaS9wcm9kLmxlbnMtZnJvbnRlbmQtYXBpLzI1WgQKAmVoOP6j0Yny2ZgDSABQAGDEzt_50-i6qDZ4AIABAA
+
+players — Игроки. Хранит имя пользователя и дату создания.
+characters — Справочник персонажей и их базовых характеристик.
+game_sessions — Игровые прохождения: выбранный персонаж, текущие характеристики, статус и концовка.
+story_steps — Десять сюжетных событий.
+choices — Варианты действий, относящиеся к конкретному сюжетному шагу.
+session_choices — История выборов в конкретном прохождении, включая бросок D21 и его результат.
+items — Справочник предметов и их эффектов.
+inventory — Предметы и их количество в конкретной игровой сессии.
+achievements — Справочник достижений.
+player_achievements — Связь игрока с полученными достижениями и сессией, в которой они получены.
+
+Связи между таблицами
+
+•	players 1:N game_sessions — один игрок может иметь много прохождений.
+•	characters 1:N game_sessions — один тип персонажа может использоваться во многих прохождениях.
+•	story_steps 1:N choices — у одного сюжетного шага может быть несколько вариантов выбора.
+•	game_sessions 1:N session_choices — в одном прохождении хранится история многих выборов.
+•	choices 1:N session_choices — один вариант выбора может встречаться в разных прохождениях
