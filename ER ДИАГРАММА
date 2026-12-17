@@ -18,3 +18,6 @@ player_achievements — Связь игрока с полученными дос
 •	story_steps 1:N choices — у одного сюжетного шага может быть несколько вариантов выбора.
 •	game_sessions 1:N session_choices — в одном прохождении хранится история многих выборов.
 •	choices 1:N session_choices — один вариант выбора может встречаться в разных прохождениях
+•	game_sessions 1:N inventory и items 1:N inventory — инвентарь связывает прохождение с предметами.
+•	players 1:N player_achievements и achievements 1:N player_achievements — игроки могут получать разные достижения.
+•	game_sessions 1:N player_achievements — достижение может быть связано с конкретным прохождением.
